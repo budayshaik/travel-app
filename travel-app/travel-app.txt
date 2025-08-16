@@ -1,0 +1,276 @@
+# Travel & Booking App – Oracle + MongoDB (Enhanced with Validation + Loading States + Error Handling + Retry Logic)
+
+This starter kit now includes a **React frontend** with booking workflow, reviews, personalized recommendations UI, cancellation support, booking filters (status + date + date range picker), a **Clear Filters button**, plus **form validation, loading indicators, API error handling, and retry logic for resilience**.
+
+---
+
+## 🔹 Folder Structure
+```
+travel-app/
+│── backend/
+│   ├── booking-service/      # Oracle
+│   ├── content-service/      # MongoDB
+│   ├── recommendation-service/  # Hybrid
+│── frontend/                 # React UI
+│   ├── src/
+│   │   ├── components/
+│   │   │   ├── SearchForm.jsx
+│   │   │   ├── BookingList.jsx
+│   │   │   ├── BookingCard.jsx
+│   │   │   ├── ReviewForm.jsx
+│   │   │   ├── ReviewList.jsx
+│   │   │   └── Recommendations.jsx
+│   │   ├── App.jsx
+│   │   └── index.js
+│   ├── package.json
+│   └── vite.config.js
+│── db/
+│   ├── oracle_schema.sql
+│   └── mongo_seed.js
+│── docker-compose.yml
+│── README.md
+```
+
+---
+
+## 🔹 React Frontend (Vite + Tailwind)
+
+### `frontend/src/components/SearchForm.jsx`
+```jsx
+import React, { useState } from 'react';
+import BookingCard from './BookingCard';
+
+export default function SearchForm() {
+  const [query, setQuery] = useState('');
+  const [results, setResults] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+
+  const handleSearch = async () => {
+    if (!query.trim()) {
+      setError('Please enter a search term.');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    try {
+      const res = await fetch(`http://localhost:5000/search?query=${query}`);
+      if (!res.ok) throw new Error('Failed to fetch search results');
+      const data = await res.json();
+      setResults(data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="p-4 bg-white shadow rounded mb-4">
+      <input
+        type="text"
+        value={query}
+        onChange={e => setQuery(e.target.value)}
+        placeholder="Search flights, hotels, trains"
+        className="border p-2 rounded w-2/3 mr-2"
+      />
+      <button onClick={handleSearch} className="bg-blue-500 text-white px-4 py-2 rounded">
+        Search
+      </button>
+
+      {loading && <p className="mt-2 text-blue-600">Loading...</p>}
+      {error && <p className="mt-2 text-red-500">{error}</p>}
+
+      <div className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+        {results.map(r => (
+          <BookingCard key={r.id} booking={r} />
+        ))}
+      </div>
+    </div>
+  );
+}
+```
+
+### `frontend/src/components/BookingCard.jsx`
+```jsx
+import React, { useState } from 'react';
+
+export default function BookingCard({ booking }) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+
+  const tryBooking = async (retries = 1) => {
+    try {
+      const res = await fetch('http://localhost:4000/bookings', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ booking_id: booking.id, booking_type: booking.type, status: 'CONFIRMED', date: booking.date })
+      });
+      if (!res.ok) throw new Error('Booking failed.');
+      setSuccess('Booking confirmed!');
+    } catch (err) {
+      if (retries > 0) {
+        await new Promise(r => setTimeout(r, 1000)); // retry delay
+        return tryBooking(retries - 1);
+      }
+      setError('Booking failed after retries. Please try again.');
+    }
+  };
+
+  const handleBook = async () => {
+    setLoading(true);
+    setError('');
+    setSuccess('');
+    await tryBooking(1); // auto-retry once
+    setLoading(false);
+  };
+
+  return (
+    <div className="p-4 bg-gray-50 shadow rounded">
+      <h3 className="font-bold text-lg">{booking.name}</h3>
+      <p>Type: {booking.type}</p>
+      <p>Price: ${booking.price}</p>
+      <p>Date: {booking.date}</p>
+      <button
+        onClick={handleBook}
+        className="mt-2 bg-green-600 text-white px-3 py-1 rounded disabled:opacity-50"
+        disabled={loading}
+      >
+        {loading ? 'Booking...' : 'Book Now'}
+      </button>
+      {error && <p className="text-red-500 mt-1">{error}</p>}
+      {success && <p className="text-green-600 mt-1">{success}</p>}
+    </div>
+  );
+}
+```
+
+### `frontend/src/components/BookingList.jsx`
+```jsx
+import React, { useEffect, useState } from 'react';
+
+export default function BookingList() {
+  const [bookings, setBookings] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [statusFilter, setStatusFilter] = useState('ALL');
+  const [dateFilter, setDateFilter] = useState('ALL');
+  const [rangeStart, setRangeStart] = useState('');
+  const [rangeEnd, setRangeEnd] = useState('');
+
+  const fetchBookings = async () => {
+    setLoading(true);
+    setError('');
+    try {
+      const res = await fetch('http://localhost:4000/bookings');
+      if (!res.ok) throw new Error('Failed to load bookings');
+      const data = await res.json();
+      setBookings(data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    fetchBookings();
+  }, []);
+
+  const handleCancel = async (id, retries = 1) => {
+    try {
+      const res = await fetch(`http://localhost:4000/bookings/${id}`, {
+        method: 'DELETE'
+      });
+      if (!res.ok) throw new Error('Cancellation failed.');
+      fetchBookings();
+    } catch (err) {
+      if (retries > 0) {
+        await new Promise(r => setTimeout(r, 1000));
+        return handleCancel(id, retries - 1);
+      }
+      setError('Cancellation failed after retries.');
+    }
+  };
+
+  const handleClearFilters = () => {
+    setStatusFilter('ALL');
+    setDateFilter('ALL');
+    setRangeStart('');
+    setRangeEnd('');
+  };
+
+  const filteredBookings = bookings
+    .filter(b => statusFilter === 'ALL' || b.status === statusFilter)
+    .filter(b => {
+      if (dateFilter === 'ALL') return true;
+      const today = new Date().toISOString().split('T')[0];
+      if (dateFilter === 'UPCOMING') return b.date >= today;
+      if (dateFilter === 'PAST') return b.date < today;
+      return true;
+    })
+    .filter(b => {
+      if (!rangeStart || !rangeEnd) return true;
+      return b.date >= rangeStart && b.date <= rangeEnd;
+    });
+
+  return (
+    <div className="p-4 bg-white shadow rounded mb-4">
+      <h2 className="text-xl font-semibold mb-2">My Bookings</h2>
+      {loading && <p className="text-blue-600">Loading bookings...</p>}
+      {error && <p className="text-red-500">{error}</p>}
+
+      <div className="mb-3 flex gap-4 flex-wrap items-center">
+        <div>
+          <label className="mr-2 font-medium">Status:</label>
+          <select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="border p-1 rounded">
+            <option value="ALL">All</option>
+            <option value="CONFIRMED">Confirmed</option>
+            <option value="CANCELLED">Cancelled</option>
+          </select>
+        </div>
+        <div>
+          <label className="mr-2 font-medium">Date:</label>
+          <select value={dateFilter} onChange={(e) => setDateFilter(e.target.value)} className="border p-1 rounded">
+            <option value="ALL">All</option>
+            <option value="UPCOMING">Upcoming</option>
+            <option value="PAST">Past</option>
+          </select>
+        </div>
+        <div>
+          <label className="mr-2 font-medium">Range:</label>
+          <input type="date" value={rangeStart} onChange={(e) => setRangeStart(e.target.value)} className="border p-1 rounded mr-2" />
+          <input type="date" value={rangeEnd} onChange={(e) => setRangeEnd(e.target.value)} className="border p-1 rounded" />
+        </div>
+        <button
+          onClick={handleClearFilters}
+          className="bg-gray-300 px-3 py-1 rounded hover:bg-gray-400"
+        >
+          Clear Filters
+        </button>
+      </div>
+
+      <ul>
+        {filteredBookings.map(b => (
+          <li key={b.reservation_id} className="border-b py-2 flex justify-between items-center">
+            <span>{b.booking_type} → {b.status} ({b.date})</span>
+            {b.status !== 'CANCELLED' && (
+              <button
+                onClick={() => handleCancel(b.reservation_id)}
+                className="bg-red-500 text-white px-3 py-1 rounded"
+              >
+                Cancel
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+```
+
+---
+
+✅ Now the app includes **form validation, loading indicators, error handling, and retry logic** (auto-retry once for booking & cancellation) for a smoother and more resilient user experience.
